@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sales Performance Dashboard — Plotly.js</title>
+  <!-- Use an explicit Plotly.js version (avoid plotly-latest). Primary: CDNJS (reliable). -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.24.1/plotly.min.js"></script>
+  <!-- Fallback loader: if Plotly didn't load from CDNJS, try jsDelivr then GitHub raw. -->
+  <script>
+    (function(){
+      if(window.Plotly) return; // already loaded
+      const fallbacks = [
+        'https://cdn.jsdelivr.net/npm/plotly.js-dist@2.24.1/plotly.min.js',
+        'https://raw.githubusercontent.com/plotly/plotly.js/v2.24.1/dist/plotly.min.js'
+      ];
+      function loadScript(src){
+        return new Promise((resolve,reject)=>{
+          const s = document.createElement('script');
+          s.src = src;
+          s.async = true;
+          s.onload = ()=>resolve(true);
+          s.onerror = ()=>reject(new Error('Failed to load '+src));
+          document.head.appendChild(s);
+        });
+      }
+      // try fallbacks sequentially
+      (async ()=>{
+        for(const url of fallbacks){
+          try{ await loadScript(url); if(window.Plotly) return; }catch(e){ /* try next */ }
+        }
+        if(!window.Plotly) console.warn('Plotly failed to load from CDNs. Charts may not render.');
+      })();
+    })();
+  </script>
+
+  <!-- PapaParse for CSV parsing (unpkg) -->
+  <script src="https://unpkg.com/papaparse@5.4.1/papaparse.min.js"></script>
+
+  <style>
+    :root{--bg:#0f172a;--card:#0b1220;--muted:#9aa4b2;--accent:#6ee7b7}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial;background:linear-gradient(180deg,#071028 0%, #07112a 100%);color:#f4f6f8}
+    .container{max-width:1200px;margin:24px auto;padding:20px}
+    header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+    h1{font-size:20px;margin:0}
+    .top-row{display:flex;gap:12px;margin-bottom:18px}
+    .controls{background:var(--card);padding:12px;border-radius:8px;flex:0 0 320px}
+    .controls label{display:block;font-size:12px;color:var(--muted);margin-top:8px}
+    .controls input[type=file]{width:100%}
+    .controls select,multi-select,input[type=date]{width:100%;padding:8px;border-radius:6px;border:1px solid rgba(255,255,255,0.04);background:transparent;color:inherit}
+    .kpis{display:flex;gap:12px;flex:1}
+    .kpi{background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));padding:14px;border-radius:8px;flex:1;min-width:0}
+    .kpi .label{font-size:12px;color:var(--muted)}
+    .kpi .value{font-size:20px;font-weight:700;margin-top:6px}
+    .charts{display:grid;grid-template-columns:1fr 420px;gap:12px;margin-top:12px}
+    .card{background:var(--card);padding:12px;border-radius:8px}
+    #trend, #byCategory, #byStatus{height:320px}
+    #byCategory{height:300px}
+    footer{margin-top:18px;color:var(--muted);font-size:13px;text-align:center}
+    .muted{color:var(--muted);font-size:13px}
+    .small{font-size:12px}
+    button:disabled{opacity:0.6;cursor:not-allowed}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Sales Performance Dashboard</h1>
+        <div class="muted small">Interactive dashboard (Plotly.js) — upload CSV or JSON to update charts</div>
+      </div>
+      <div class="muted small">Slicers update all charts simultaneously</div>
+    </header>
+
+    <div class="top-row">
+      <div class="controls card">
+        <label><strong>Upload data</strong> (CSV or JSON)</label>
+        <input id="fileInput" type="file" accept=".csv,.json" />
+        <div class="muted small" style="margin-top:8px">Hints: CSV should have columns like Order ID, Date, Status, Fulfilment, Category, SKU, Size, Qty, Amount, ship-state</div>
+
+        <label>Filter — Date range</label>
+        <div style="display:flex;gap:6px">
+          <input id="startDate" type="date" />
+          <input id="endDate" type="date" />
+        </div>
+
+        <label>Filter — Fulfilment (multi)</label>
+        <select id="fulfilmentSelect" multiple size="3"></select>
+
+        <label>Filter — Category (multi)</label>
+        <select id="categorySelect" multiple size="4"></select>
+
+        <label>Filter — State (multi)</label>
+        <select id="stateSelect" multiple size="4"></select>
+
+        <button id="resetBtn" style="margin-top:10px;padding:8px;border-radius:6px;border:none;background:var(--accent);color:#02121a;cursor:pointer">Reset filters</button>
+      </div>
+
+      <div class="kpis">
+        <div class="kpi card">
+          <div class="label">Total Revenue</div>
+          <div id="kpiRevenue" class="value">₹0</div>
+        </div>
+        <div class="kpi card">
+          <div class="label">Total Orders</div>
+          <div id="kpiOrders" class="value">0</div>
+        </div>
+        <div class="kpi card">
+          <div class="label">Average Order Value</div>
+          <div id="kpiAOV" class="value">₹0</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="charts">
+      <div>
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <div><strong>Sales Trend (by Date)</strong></div>
+            <div class="muted small">Line chart</div>
+          </div>
+          <div id="trend"></div>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <div><strong>Sales by Category</strong></div>
+            <div class="muted small">Top categories by revenue</div>
+          </div>
+          <div id="byCategory"></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <div><strong>Orders by Status</strong></div>
+            <div class="muted small">Distribution</div>
+          </div>
+          <div id="byStatus"></div>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <div><strong>Top SKUs (by Revenue)</strong></div>
+            <div class="muted small">Top 8</div>
+          </div>
+          <div id="bySku" style="height:300px"></div>
+        </div>
+      </div>
+    </div>
+
+    <footer>Built with Plotly.js • Upload your CSV/JSON to begin</footer>
+  </div>
+
+  <script>
+    // Global state
+    let rawData = [];
+    let filtered = [];
+
+    const fileInput = document.getElementById('fileInput');
+    const startDateInput = document.getElementById('startDate');
+    const endDateInput = document.getElementById('endDate');
+    const fulfilmentSelect = document.getElementById('fulfilmentSelect');
+    const categorySelect = document.getElementById('categorySelect');
+    const stateSelect = document.getElementById('stateSelect');
+    const resetBtn = document.getElementById('resetBtn');
+
+    fileInput.addEventListener('change', handleFile);
+    [startDateInput, endDateInput].forEach(i=>i.addEventListener('change', applyFilters));
+    [fulfilmentSelect, categorySelect, stateSelect].forEach(s=>s.addEventListener('change', applyFilters));
+    resetBtn.addEventListener('click', resetFilters);
+
+    // Helper: robust date parsing
+    function parseDateAuto(v){
+      if(!v) return null;
+      // Try ISO/standard parse first
+      let d = new Date(v);
+      if(!isNaN(d)) return d;
+      // Try dd-mm-yy or dd/mm/yy
+      const parts = v.split(/[\/\-]/).map(p=>p.trim());
+      if(parts.length>=3){
+        let day = parseInt(parts[0],10);
+        let month = parseInt(parts[1],10)-1;
+        let year = parseInt(parts[2],10);
+        if(year < 100) year += 2000;
+        let dd = new Date(year, month, day);
+        if(!isNaN(dd)) return dd;
+      }
+      return null;
+    }
+
+    function toFloat(x){
+      if(x===undefined || x===null || x==='') return 0;
+      if(typeof x === 'number') return x;
+      // remove currency symbols, commas
+      let n = (''+x).replace(/[^0-9.\-]/g,'');
+      let f = parseFloat(n);
+      return isNaN(f)?0:f;
+    }
+
+    function handleFile(e){
+      const f = e.target.files[0];
+      if(!f) return;
+      const name = f.name.toLowerCase();
+      if(name.endsWith('.csv')){
+        // Use Papa if available, otherwise fallback to a basic CSV parse
+        if(window.Papa && typeof window.Papa.parse === 'function'){
+          window.Papa.parse(f, {header:true, skipEmptyLines:true, complete: function(results){
+            rawData = normalizeRows(results.data);
+            initFiltersAndCharts();
+          }});
+        } else {
+          // Fallback: read as text and do a simple CSV split (best-effort)
+          const reader = new FileReader();
+          reader.onload = function(ev){
+            const text = ev.target.result || '';
+            rawData = normalizeRows(simpleCsvToObjects(text));
+            initFiltersAndCharts();
+          };
+          reader.readAsText(f);
+        }
+      } else if(name.endsWith('.json')){
+        const reader = new FileReader();
+        reader.onload = function(ev){
+          try{
+            const parsed = JSON.parse(ev.target.result);
+            // Expect array of objects
+            rawData = normalizeRows(Array.isArray(parsed)?parsed:[]);
+            initFiltersAndCharts();
+          }catch(err){
+            alert('Invalid JSON file');
+          }
+        };
+        reader.readAsText(f);
+      } else {
+        alert('Please upload CSV or JSON file');
+      }
+    }
+
+    // Very small fallback CSV parser (handles simple, well-formed CSVs)
+    function simpleCsvToObjects(text){
+      const lines = text.split(/\r?\n/).filter(Boolean);
+      if(lines.length < 2) return [];
+      const headers = lines[0].split(',').map(h=>h.trim());
+      return lines.slice(1).map(line=>{
+        const parts = line.split(',');
+        const obj = {};
+        headers.forEach((h,i)=> obj[h] = parts[i] !== undefined ? parts[i].trim() : '');
+        return obj;
+      });
+    }
+
+    // Normalize rows: unify keys, types
+    function normalizeRows(rows){
+      return rows.map(r=>{
+        const out = {};
+        // Lowercase keys map
+        const keyMap = {};
+        for(const k of Object.keys(r || {})){
+          keyMap[k.toLowerCase().trim()] = r[k];
+        }
+
+        out.order_id = keyMap['order id'] || keyMap['order_id'] || keyMap['orderid'] || keyMap['orderid'] || '';
+        out.date_raw = keyMap['date'] || keyMap['order date'] || keyMap['dateplaced'] || '';
+        out.date = parseDateAuto(out.date_raw) || null;
+        out.status = keyMap['status'] || keyMap['order status'] || keyMap['courier status'] || '';
+        out.fulfilment = keyMap['fulfilment'] || keyMap['fulfillment'] || keyMap['fulfilled by'] || '';
+        out.sales_channel = keyMap['sales channel'] || keyMap['sales_channel'] || '';
+        out.service_level = keyMap['ship-service-level'] || keyMap['service'] || '';
+        out.style = keyMap['style'] || '';
+        out.sku = keyMap['sku'] || '';
+        out.category = keyMap['category'] || '';
+        out.size = keyMap['size'] || '';
+        out.asin = keyMap['asin'] || '';
+        out.courier_status = keyMap['courier status'] || '';
+        out.qty = parseInt(keyMap['qty'] || keyMap['quantity'] || 1,10) || 0;
+        out.currency = keyMap['currency'] || '';
+        out.amount = toFloat(keyMap['amount'] || keyMap['price'] || keyMap['total'] || keyMap['sale amount'] || 0);
+        out.b2b = (''+ (keyMap['b2b'] || keyMap['is_b2b'] || '')).toLowerCase().includes('true');
+        out.ship_city = keyMap['ship-city'] || keyMap['ship_city'] || keyMap['city'] || '';
+        out.ship_state = keyMap['ship-state'] || keyMap['ship_state'] || keyMap['state'] || '';
+        out.ship_postal_code = keyMap['ship-postal-code'] || keyMap['postal'] || keyMap['pin'] || '';
+        out.ship_country = keyMap['ship-country'] || keyMap['country'] || '';
+        out.promotion_ids = keyMap['promotion-ids'] || '';
+        return out;
+      }).filter(r=>r.date || r.amount || r.order_id); // discard empty rows
+    }
+
+    function initFiltersAndCharts(){
+      // populate filter selects with unique values
+      const fulfilments = Array.from(new Set(rawData.map(r=>r.fulfilment || 'Unknown'))).sort();
+      const categories = Array.from(new Set(rawData.map(r=>r.category || 'Unknown'))).sort();
+      const states = Array.from(new Set(rawData.map(r=>r.ship_state || 'Unknown'))).sort();
+
+      function fillSelect(el, items){
+        el.innerHTML = '';
+        items.forEach(it=>{
+          const opt = document.createElement('option'); opt.value = it; opt.text = it; el.appendChild(opt);
+        });
+      }
+      fillSelect(fulfilmentSelect, fulfilments);
+      fillSelect(categorySelect, categories);
+      fillSelect(stateSelect, states);
+
+      // Set date min/max
+      const dates = rawData.map(r=>r.date).filter(Boolean).sort((a,b)=>a-b);
+      if(dates.length){
+        const min = dates[0], max = dates[dates.length-1];
+        startDateInput.value = min.toISOString().slice(0,10);
+        endDateInput.value = max.toISOString().slice(0,10);
+      }
+
+      applyFilters();
+    }
+
+    function getSelectedValues(selectEl){
+      return Array.from(selectEl.selectedOptions).map(o=>o.value);
+    }
+
+    function applyFilters(){
+      // read selected filters
+      const sd = startDateInput.value ? new Date(startDateInput.value) : null;
+      const ed = endDateInput.value ? new Date(endDateInput.value) : null;
+      const selectedFul = getSelectedValues(fulfilmentSelect);
+      const selectedCat = getSelectedValues(categorySelect);
+      const selectedState = getSelectedValues(stateSelect);
+
+      filtered = rawData.filter(r=>{
+        if(sd && r.date && r.date < sd) return false;
+        if(ed && r.date && r.date > new Date(ed.getFullYear(), ed.getMonth(), ed.getDate(),23,59,59)) return false;
+        if(selectedFul.length && !selectedFul.includes(r.fulfilment)) return false;
+        if(selectedCat.length && !selectedCat.includes(r.category)) return false;
+        if(selectedState.length && !selectedState.includes(r.ship_state)) return false;
+        return true;
+      });
+
+      updateKPIs();
+      drawTrend();
+      drawByCategory();
+      drawByStatus();
+      drawBySku();
+    }
+
+    function resetFilters(){
+      startDateInput.value = '';
+      endDateInput.value = '';
+      [fulfilmentSelect, categorySelect, stateSelect].forEach(s=>{ for(const o of s.options) o.selected = false; });
+      applyFilters();
+    }
+
+    function updateKPIs(){
+      const revenue = filtered.reduce((s,r)=>s + (r.amount || 0),0);
+      const orders = new Set(filtered.map(r=>r.order_id)).size;
+      const aov = orders? (revenue / orders) : 0;
+      document.getElementById('kpiRevenue').innerText = '₹' + numberWithCommas(revenue.toFixed(2));
+      document.getElementById('kpiOrders').innerText = ''+orders;
+      document.getElementById('kpiAOV').innerText = '₹' + numberWithCommas(aov.toFixed(2));
+    }
+
+    function numberWithCommas(x){return x.toString().replace(/\B(?=(\d{3})+(?!\d))/g,",");}
+
+    // Chart: Trend by date
+    function drawTrend(){
+      const byDate = {};
+      filtered.forEach(r=>{
+        const d = r.date ? r.date.toISOString().slice(0,10) : 'Unknown';
+        byDate[d] = (byDate[d] || 0) + (r.amount||0);
+      });
+      const dates = Object.keys(byDate).sort();
+      const values = dates.map(d=>byDate[d]);
+      const trace = {x:dates, y:values, type:'scatter', mode:'lines+markers', hovertemplate:'%{x}<br>Revenue: ₹%{y:.2f}<extra></extra>'};
+      const layout = {margin:{l:40,r:10,t:10,b:40},paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)'};
+      Plotly.newPlot('trend',[trace],layout,{responsive:true});
+    }
+
+    function drawByCategory(){
+      const agg = {};
+      filtered.forEach(r=>{ const c = r.category || 'Unknown'; agg[c] = (agg[c]||0) + (r.amount||0); });
+      const items = Object.keys(agg).map(k=>({k,v:agg[k]})).sort((a,b)=>b.v-a.v);
+      const top = items.slice(0,10);
+      const trace = {x: top.map(i=>i.k), y: top.map(i=>i.v), type:'bar', orientation:'v', hovertemplate:'%{x}<br>₹%{y:.2f}<extra></extra>'};
+      const layout = {margin:{l:60,r:10,t:10,b:120},xaxis:{tickangle:-45},paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)'};
+      Plotly.newPlot('byCategory',[trace],layout,{responsive:true});
+    }
+
+    function drawByStatus(){
+      const agg = {};
+      filtered.forEach(r=>{ const s = r.status || 'Unknown'; agg[s] = (agg[s]||0) + 1; });
+      const labels = Object.keys(agg);
+      const values = labels.map(l=>agg[l]);
+      const trace = {labels:labels, values:values, type:'pie', textinfo:'label+percent', hovertemplate:'%{label}<br>Count: %{value}<extra></extra>'};
+      const layout = {margin:{t:10,b:10,l:10,r:10},paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)'};
+      Plotly.newPlot('byStatus',[trace],layout,{responsive:true});
+    }
+
+    function drawBySku(){
+      const agg = {};
+      filtered.forEach(r=>{ const s = r.sku || r.style || 'Unknown'; agg[s] = (agg[s]||0) + (r.amount||0); });
+      const items = Object.keys(agg).map(k=>({k,v:agg[k]})).sort((a,b)=>b.v-a.v).slice(0,8);
+      const trace = {x: items.map(i=>i.v).reverse(), y: items.map(i=>i.k).reverse(), type:'bar', orientation:'h', hovertemplate:'%{y}<br>₹%{x:.2f}<extra></extra>'};
+      const layout = {margin:{l:120,r:10,t:10,b:40},paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)'};
+      Plotly.newPlot('bySku',[trace],layout,{responsive:true});
+    }
+
+    // Initialize with a small sample dataset so UI isn't empty
+    (function seedSample(){
+      const sample = [
+        {"Order ID":"1","Date":"2022-04-20","Status":"Shipped","Fulfilment":"Merchant","Category":"Kurta","SKU":"JNE3781","Qty":"1","Amount":"406","ship-state":"KARNATAKA"},
+        {"Order ID":"2","Date":"2022-04-30","Status":"Cancelled","Fulfilment":"Merchant","Category":"Set","SKU":"SET389","Qty":"0","Amount":"647.62","ship-state":"MAHARASHTRA"},
+        {"Order ID":"3","Date":"2022-04-30","Status":"Shipped","Fulfilment":"Amazon","Category":"Kurta","SKU":"JNE3371","Qty":"1","Amount":"329","ship-state":"MAHARASHTRA"},
+        {"Order ID":"4","Date":"2022-04-30","Status":"Shipped","Fulfilment":"Merchant","Category":"Western Dress","SKU":"J0341","Qty":"1","Amount":"753.33","ship-state":"PUDUCHERRY"}
+      ];
+      rawData = normalizeRows(sample);
+      initFiltersAndCharts();
+    })();
+
+  </script>
+</body>
+</html>
